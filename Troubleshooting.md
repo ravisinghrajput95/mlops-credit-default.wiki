@@ -51,3 +51,40 @@ Symptom → cause → fix. Most of these cost real time at least once.
 | CD does nothing on push | Guarded by `if: vars.GCP_PROJECT_ID != ''` | Intentional — it skips rather than sitting red on a repo that was never deployed |
 | CD goes red after a teardown | The Actions variables still point at destroyed infrastructure | Delete them — see [[Cloud Runbook]] |
 | A workflow smoke test passes without asserting anything | Waiting for the first 200 from `/health` now succeeds immediately, since the port opens before the model loads | Wait for a terminal status (`ok` or `degraded`), not the first response |
+
+## GitHub repository
+
+| Symptom | Cause | Fix |
+| --- | --- | --- |
+| `GH006: Cannot force-push to this branch` on `main` | `allow_force_pushes` is false. `enforce_admins: false` exempts admins from required checks and reviews, but **not** from the force-push block | Relax, push, restore — see below |
+| A merged PR's commits vanish from `git log main` after a history rewrite | The rewrite changed every descendant SHA, orphaning the old merge commits | Harmless. GitHub retains PR commits, so the PR still renders with its diff; they are simply no longer reachable from `main` |
+
+### Force-pushing to `main`
+
+Only for a deliberate history rewrite. `main` is unprotected between steps 1 and
+3, so run 3 even if 2 fails — restoring protection matters more than landing the
+push.
+
+```bash
+REPO=ravisinghrajput95/mlops-credit-default
+
+# 0. Back up the current config, and the branch tip, before anything.
+gh api "repos/$REPO/branches/main/protection" > /tmp/protection-backup.json
+git branch backup/pre-rewrite
+
+# 1. Relax. NOTE: the GET response above is NOT a valid PUT body -- it wraps
+#    booleans in {"enabled": ...} objects and omits required_pull_request_reviews
+#    and restrictions, which the PUT demands explicitly as null. Write the body
+#    by hand, mirroring the backup, with allow_force_pushes true.
+gh api -X PUT "repos/$REPO/branches/main/protection" --input protect-force-on.json
+
+# 2. Push.
+git push --force-with-lease origin main
+
+# 3. Restore, with allow_force_pushes back to false.
+gh api -X PUT "repos/$REPO/branches/main/protection" --input protect-restore.json
+```
+
+The push reports `Bypassed rule violations ... 3 of 3 required status checks are
+expected` — the checks did not run against the new SHAs. Confirm CI goes green on
+`main` afterwards rather than assuming the pre-rewrite runs still apply.
